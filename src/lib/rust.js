@@ -69,33 +69,62 @@ async function install(onPct) {
   if (!bin('horizon-client')) throw new Error('rust_client_missing');
 }
 
+// Horizon checks Mojang's 26.3.json byte-for-byte against the sha1 it was built for. Mojang can republish the file,
+// so the launcher fetches the exact pinned copy (piston-meta keeps old copies under /v1/packages/<sha1>/).
+const PIN_SHA1 = '11f1aefe473eefba0af62e3286c33b692807b2eb';
+const sha1 = (b) => require('crypto').createHash('sha1').update(b).digest('hex');
+async function fetchPinned(sha) {
+  const r = await fetch(`https://piston-meta.mojang.com/v1/packages/${sha}/${MC}.json`, { headers: UA });
+  if (!r.ok) throw new Error('http_' + r.status);
+  const raw = Buffer.from(await r.arrayBuffer());
+  if (sha1(raw) !== sha) throw new Error('pinned_json_mismatch');
+  return raw;
+}
+// returns the raw version json Horizon wants; falls back to Mojang's current one if the pinned copy is unreachable
+async function versionJson(sha = PIN_SHA1) {
+  try { return await fetchPinned(sha); } catch (e) { /* fall through */ }
+  const manifest = await getJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
+  const v = manifest.versions.find((x) => x.id === MC);
+  if (!v) throw new Error('mc_version_missing');
+  return Buffer.from(await (await fetch(v.url)).arrayBuffer());
+}
+function writeVersionJson(raw) {
+  const vj = path.join(P.mc, 'versions', MC, MC + '.json');
+  if (!fs.existsSync(vj) || sha1(fs.readFileSync(vj)) !== sha1(raw)) { fs.mkdirSync(path.dirname(vj), { recursive: true }); fs.writeFileSync(vj, raw); }
+}
+
 // builds the game's resources from the player's own 26.3 files (needs vanilla 26.3 installed + Java 25)
 async function prepare(log) {
   if (!fs.existsSync(path.join(P.mc, 'versions', MC, `${MC}.jar`))) throw new Error('need_vanilla_26_3');
   const prep = bin('horizon-prepare');
   if (!prep) throw new Error('rust_not_installed');
   const java = await ensureJava(25, (st) => log(`[Azure] Java ${st.major}: ${st.key}`));
-  const manifest = await getJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
-  const v = manifest.versions.find((x) => x.id === MC);
-  if (!v) throw new Error('mc_version_missing');
-  const raw = Buffer.from(await (await fetch(v.url)).arrayBuffer());
+  let raw = await versionJson();
   const meta = JSON.parse(raw.toString('utf8'));
-  // horizon-prepare wants Mojang's version json byte-exact at <its folder>/.local/minecraft/26.3/manifest.json
+  // horizon-prepare wants the version json byte-exact at <its folder>/.local/minecraft/26.3/manifest.json
   const base = path.dirname(prep);
   const mdir = path.join(base, '.local', 'minecraft', MC);
   fs.mkdirSync(mdir, { recursive: true });
   fs.writeFileSync(path.join(mdir, 'manifest.json'), raw);
-  const vj = path.join(P.mc, 'versions', MC, MC + '.json');
-  const have = fs.existsSync(vj) ? require('crypto').createHash('sha1').update(fs.readFileSync(vj)).digest('hex') : '';
-  if (have !== v.sha1) { fs.mkdirSync(path.dirname(vj), { recursive: true }); fs.writeFileSync(vj, raw); }
+  writeVersionJson(raw);
   const server = meta.downloads.server;
   const jar = path.join(DIR, 'server.jar');
   if (!fs.existsSync(jar)) await download(server.url, jar);
   const javaHome = path.dirname(path.dirname(java.java));
-  await new Promise((resolve, reject) => execFile(prep, ['--prepare', '--server-jar', jar], {
+  const run = () => new Promise((resolve, reject) => execFile(prep, ['--prepare', '--server-jar', jar], {
     cwd: base, windowsHide: true, maxBuffer: 1 << 24,
     env: { ...process.env, HORIZON_MINECRAFT_DIR: P.mc, JAVA_HOME: javaHome, PATH: path.dirname(java.java) + path.delimiter + process.env.PATH },
-  }, (err, _o, se) => (err ? reject(new Error(String(se || err.message).slice(0, 400))) : resolve())));
+  }, (err, so, se) => (err ? reject(new Error(String(se || so || err.message).slice(0, 1200))) : resolve())));
+  try { await run(); } catch (e) {
+    // Horizon names the exact copy it wants ("save https://piston-meta.mojang.com/v1/packages/<sha1>/..."): fetch that one and retry once
+    const m = /piston-meta\.mojang\.com\/v1\/packages\/([0-9a-f]{40})\//.exec(e.message);
+    if (!m || m[1] === PIN_SHA1) throw new Error(e.message.slice(0, 400));
+    log(`[Azure] Horizon wants another 26.3.json (${m[1].slice(0, 8)}), fetching it...`);
+    raw = await fetchPinned(m[1]);
+    fs.writeFileSync(path.join(mdir, 'manifest.json'), raw);
+    writeVersionJson(raw);
+    await run();
+  }
   fs.writeFileSync(path.join(DIR, MARK), String(Date.now()));
 }
 
@@ -141,6 +170,7 @@ async function launch(inst, emit) {
     }
     // The game's sounds live in Mojang's asset objects (not in the server jar), so the vanilla 26.3 files must be
     // fully downloaded (client jar, libraries, assets) into the shared minecraft folder before anything else.
+    try { writeVersionJson(await versionJson()); } catch (e) { log(`[Azure] version json: ${e.message}`); }
     const gd = P.instanceDir(inst.id);
     fs.mkdirSync(gd, { recursive: true });
     await core.prepare(MC, gd, (e) => {
