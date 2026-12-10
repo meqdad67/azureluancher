@@ -12,6 +12,7 @@ const { Readable } = require('stream');
 const P = require('./paths');
 const { ensureJava } = require('./java');
 const store = require('./store');
+const core = require('./core');
 
 const REPO = 'horizon-rust/horizon';
 const MC = '26.3';
@@ -95,25 +96,32 @@ async function prepare(log) {
     cwd: base, windowsHide: true, maxBuffer: 1 << 24,
     env: { ...process.env, HORIZON_MINECRAFT_DIR: P.mc, JAVA_HOME: javaHome, PATH: path.dirname(java.java) + path.delimiter + process.env.PATH },
   }, (err, _o, se) => (err ? reject(new Error(String(se || err.message).slice(0, 400))) : resolve())));
-  fs.writeFileSync(path.join(DIR, '.prepared'), String(Date.now()));
+  fs.writeFileSync(path.join(DIR, MARK), String(Date.now()));
 }
 
-const status = () => ({ installed: !!bin('horizon-client'), prepared: fs.existsSync(path.join(DIR, '.prepared')) });
+const MARK = '.prepared2'; // v2: resources are built AFTER the vanilla assets (sounds) are downloaded
+const status = () => ({ installed: !!bin('horizon-client'), prepared: fs.existsSync(path.join(DIR, MARK)) });
 const isRunning = (id) => running.has(id);
 const stop = (id) => { const c = running.get(id); if (c) { try { c.kill(); } catch {} } };
 
+// Reads the client's own --help once, so only flags that really exist are ever sent.
+let HELP = null;
+function clientHelp(exe) {
+  if (HELP !== null) return HELP;
+  try {
+    HELP = require('child_process').execFileSync(exe, ['--help'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) { HELP = String((e && e.stdout) || '') + String((e && e.stderr) || ''); }
+  return HELP;
+}
+const hasFlag = (help, f) => new RegExp('(^|[\\s,|])' + f + '(?=[\\s=,|]|$)', 'm').test(help);
+
 // Passes the account selected in the launcher to horizon-client (name + UUID).
-// Flag names are detected from the client's own --help output, so an unknown flag is never sent.
 function accountArgs(exe, acc) {
   if (!acc) return { args: [], env: {} };
-  let help = '';
-  try {
-    help = require('child_process').execFileSync(exe, ['--help'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (e) { help = String((e && e.stdout) || '') + String((e && e.stderr) || ''); }
-  const has = (f) => new RegExp('(^|[\\s,|])' + f + '(?=[\\s=,|]|$)', 'm').test(help);
+  const help = clientHelp(exe);
   const args = [];
-  const nameFlag = ['--username', '--player-name', '--player', '--name'].find(has);
-  const uuidFlag = ['--uuid', '--player-uuid'].find(has);
+  const nameFlag = ['--username', '--player-name', '--player', '--name'].find((f) => hasFlag(help, f));
+  const uuidFlag = ['--uuid', '--player-uuid'].find((f) => hasFlag(help, f));
   if (nameFlag) args.push(nameFlag, acc.name);
   if (uuidFlag && acc.uuid) args.push(uuidFlag, acc.uuid);
   return { args, env: { HORIZON_USERNAME: acc.name, HORIZON_UUID: acc.uuid || '' } };
@@ -131,16 +139,27 @@ async function launch(inst, emit) {
       log('[Azure] downloading the Rust build...');
       await install((p) => progress({ key: 'dl_rust' }, 0.05 + 0.6 * p));
     }
+    // The game's sounds live in Mojang's asset objects (not in the server jar), so the vanilla 26.3 files must be
+    // fully downloaded (client jar, libraries, assets) into the shared minecraft folder before anything else.
+    const gd = P.instanceDir(inst.id);
+    fs.mkdirSync(gd, { recursive: true });
+    await core.prepare(MC, gd, (e) => {
+      log(`[Azure] ${e.key} ${e.task || 0}/${e.total || 0}`);
+      const f = e.total ? e.task / e.total : 1;
+      progress(e, 0.66 + 0.3 * (e.key === 'dl_assets' ? 0.3 + 0.7 * f : 0.3 * f));
+    });
     if (!status().prepared) { progress({ key: 'prep_rust' }, 0.7); log('[Azure] preparing game files from your Minecraft 26.3...'); await prepare(log); }
     const exe = bin('horizon-client');
-    const cwd = P.instanceDir(inst.id);
+    const cwd = P.instanceDir(inst.id);   // the instance's own folder: mods/, resourcepacks/, saves/, options.txt
     fs.mkdirSync(cwd, { recursive: true });
     progress({ key: 'launching' }, 0.97);
     const st = store.get();
     const acc = (st.accounts || []).find((a) => a.id === st.selectedAccount);
     const ac = accountArgs(exe, acc);
     log(`[Azure] account: ${acc ? acc.name : 'none'} (${ac.args.length ? 'passed' : 'client has no account flag'})`);
-    const child = spawn(exe, ['--resources', path.join(path.dirname(exe), '.local', 'horizon-client', MC), '--game-dir', P.mc, ...ac.args], { cwd: path.dirname(exe), windowsHide: true, env: { ...process.env, ...ac.env, HORIZON_MINECRAFT_DIR: P.mc } });
+    // shared Minecraft files (versions / libraries / assets) stay in the common folder (HORIZON_MINECRAFT_DIR); the game folder is per instance
+    log(`[Azure] game folder: ${cwd}`);
+    const child = spawn(exe, ['--resources', path.join(path.dirname(exe), '.local', 'horizon-client', MC), '--game-dir', cwd, ...ac.args], { cwd: path.dirname(exe), windowsHide: true, env: { ...process.env, ...ac.env, HORIZON_MINECRAFT_DIR: P.mc } });
     const startedAt = Date.now();
     running.set(inst.id, child);
     inst.preparing = false;

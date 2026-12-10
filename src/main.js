@@ -388,7 +388,7 @@ handle('mods:remove', (id, type, file) => mods.remove(findInst(id), type, file))
 
 handle('mods:addLocal', async (id, type) => {
   const inst = findInst(id);
-  const exts = type === 'mod' ? ['jar'] : ['zip'];
+  const exts = type === 'mod' ? (inst.loader === 'rust' ? ['hmod', 'hnmod'] : ['jar']) : ['zip'];
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: exts.join(', '), extensions: exts }] });
   return r.canceled ? 0 : mods.addLocal(inst, type, r.filePaths);
 });

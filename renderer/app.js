@@ -315,14 +315,24 @@ function pMods() {
   return `<div class="page-head"><div><h2>${t('mods_title')}</h2><p>${t('mods_sub')}</p></div>
     <div class="row"><span class="sub">${t('for_instance')}</span><select class="select" style="width:240px" data-ch="pickInst">${S.st.instances.map((x) => `<option value="${x.id}" ${x.id === i.id ? 'selected' : ''}>${esc(x.name)} (${esc(x.mcVersion)} ${LN[x.loader]})</option>`).join('')}</select></div></div>` + modsBody(i);
 }
+/* Horizon (Rust) instances get their own source: the Horizon mod registry (playhorizon.dev/mods). It never shows for other loaders. */
+const SRC_LABEL = { horizon: 'Horizon', modrinth: 'Modrinth', curseforge: 'CurseForge' };
+function srcList(i) {
+  if (i && i.loader === 'rust') return S.mods.type === 'mod' ? ['horizon'] : ['horizon', 'modrinth', 'curseforge'];
+  return ['modrinth', 'curseforge'];
+}
+function fixSource(i) { const l = srcList(i); if (!l.includes(S.mods.source)) S.mods.source = l[0]; }
 function modsBody(i) {
+  fixSource(i);
   const m = S.mods;
-  const vanillaBlock = m.type === 'mod' && (i.loader === 'vanilla' || i.loader === 'rust');
+  const vanillaBlock = m.type === 'mod' && i.loader === 'vanilla';
+  const rust = i.loader === 'rust';
   return `  <div class="toolbar tb-main"><div class="seg chips">${['mod', 'resourcepack', 'shader'].map((k) => `<button class="${m.type === k ? 'on' : ''}" data-act="modType" data-k="${k}">${t('tab_' + k)}</button>`).join('')}</div>
     <div class="seg"><button class="${m.view === 'browse' ? 'on' : ''}" data-act="modView" data-k="browse">${t('browse')}</button><button class="${m.view === 'installed' ? 'on' : ''}" data-act="modView" data-k="installed">${t('installed')}</button></div>
-    ${m.view === 'browse' ? `<div class="seg"><button class="${m.source === 'modrinth' ? 'on' : ''}" data-act="modSrc" data-k="modrinth">Modrinth</button><button class="${m.source === 'curseforge' ? 'on' : ''}" data-act="modSrc" data-k="curseforge">CurseForge</button></div>` : ''}
-    <div class="tb-actions"><button class="btn" data-act="perfMods">${ic('play')} ${t('perf_mods')}</button><button class="btn icon" data-act="modRefresh" title="${t('refresh')}">${ic('refresh')}</button><button class="btn primary" data-act="modAddLocal" title="${t('add_local')}">${ic('plus')} ${t('add')}</button></div></div>
+    ${m.view === 'browse' && srcList(i).length > 1 ? `<div class="seg">${srcList(i).map((k) => `<button class="${m.source === k ? 'on' : ''}" data-act="modSrc" data-k="${k}">${SRC_LABEL[k]}</button>`).join('')}</div>` : ''}
+    <div class="tb-actions">${rust ? `<button class="btn" data-act="openLink" data-u="https://playhorizon.dev/mods">${ic('mods')} ${t('horizon_site')}</button>` : `<button class="btn" data-act="perfMods">${ic('play')} ${t('perf_mods')}</button>`}<button class="btn icon" data-act="modRefresh" title="${t('refresh')}">${ic('refresh')}</button><button class="btn primary" data-act="modAddLocal" title="${t('add_local')}">${ic('plus')} ${t('add')}</button></div></div>
   ${vanillaBlock ? `<div class="notice">${t('vanilla_hint')}</div>` : ''}
+  ${rust && m.type === 'mod' ? `<div class="notice info">${t('horizon_hint')}</div>` : ''}
   ${m.view === 'browse' && m.source === 'curseforge' && !S.st.settings.curseforgeKey ? `<div class="notice info">${t('cf_hint')} <button class="btn sm" data-act="nav" data-p="settings">${t('nav_settings')}</button></div>` : ''}
   ${m.view === 'browse' ? `<div class="toolbar tb-search"><input class="input grow" id="mq" placeholder="${t('search_ph')}" value="${esc(m.q)}" data-in="mq"><select class="select" style="width:190px" data-ch="msort">${['relevance', 'downloads', 'updated'].map((k) => `<option value="${k}" ${m.sort === k ? 'selected' : ''}>${t('sort_' + k)}</option>`).join('')}</select><button class="btn primary" data-act="doSearch">${ic('search')}</button></div><div id="mres"></div>` : `<div id="mres"></div>`}`;
 }
@@ -338,7 +348,8 @@ function drawMods() {
   el.innerHTML = m.results.length ? m.results.map(modRow).join('') + (m.results.length < m.total ? `<div class="row" style="justify-content:center;margin-top:16px"><button class="btn" data-act="moreMods">${m.loading ? '<span class="spin"></span>' : t('load_more')}</button></div>` : '') : `<div class="empty"><p>${t('no_results')}</p></div>`;
 }
 async function runSearch(more) {
-  const i = inst(), m = S.mods; if (!i || (m.type === 'mod' && (i.loader === 'vanilla' || i.loader === 'rust'))) { m.results = []; return drawMods(); }
+  const i = inst(), m = S.mods; if (!i || (m.type === 'mod' && i.loader === 'vanilla')) { m.results = []; return drawMods(); }
+  fixSource(i);
   if (!more) { m.offset = 0; m.results = []; }
   m.loading = true; drawMods();
   try { const r = await api('mods:search', i.id, { source: m.source, type: m.type, query: m.q, offset: m.offset, sort: m.sort }); m.results = m.results.concat(r.hits); m.total = r.total; m.offset = m.results.length; }
@@ -576,7 +587,7 @@ const A = {
     S.err[i.id] = ''; S.states[i.id] = 'preparing'; S.prog[i.id] = { label: { key: 'check_java' }, pct: 0.02 }; paintProgress();
     try { await api('game:launch', i.id, opts || {}); } catch (e) { S.states[i.id] = 'idle'; S.err[i.id] = errText(e); paintProgress(); }
   },
-  modType: (el) => { S.mods.type = el.dataset.k; S.mods.results = []; render(); }, modView: (el) => { S.mods.view = el.dataset.k; S.mods.results = []; render(); },
+  modType: (el) => { S.mods.type = el.dataset.k; fixSource(inst()); S.mods.results = []; render(); }, modView: (el) => { S.mods.view = el.dataset.k; S.mods.results = []; render(); },
   modSrc: (el) => { S.mods.source = el.dataset.k; S.mods.results = []; render(); }, doSearch: () => runSearch(), moreMods: () => runSearch(true),
   modInstall: async (el) => {
     const key = el.dataset.src + el.dataset.id; S.mods.busy[key] = 1; drawMods();

@@ -30,6 +30,7 @@ const cfKey = () => {
 
 /* ---------------- search ---------------- */
 async function search(inst, { source, type = 'mod', query = '', offset = 0, sort = 'relevance' }) {
+  if (source === 'horizon') return require('./horizonmods').search(inst, { type, query, offset, sort });
   if (source === 'curseforge') {
     const h = cfKey();
     const sortField = { relevance: query ? 1 : 2, downloads: 6, updated: 3 }[sort] || 2;
@@ -111,6 +112,7 @@ async function installCurseforge(inst, type, modId, seen, onStatus) {
 }
 
 async function install(inst, { source, type = 'mod', id }, onStatus) {
+  if (source === 'horizon') return require('./horizonmods').install(inst, { type, id }, onStatus);
   const seen = new Set();
   return source === 'curseforge' ? installCurseforge(inst, type, id, seen, onStatus) : installModrinth(inst, type, id, seen, onStatus);
 }
@@ -121,12 +123,12 @@ function list(inst, type = 'mod') {
   if (!fs.existsSync(dir)) return [];
   const meta = readMeta(inst);
   return fs.readdirSync(dir)
-    .filter((f) => /\.(jar|zip)(\.disabled)?$/i.test(f))
+    .filter((f) => /\.(jar|zip|hmod|hnmod|hshader)(\.disabled)?$/i.test(f))
     .map((f) => {
       const clean = f.replace(/\.disabled$/, '');
       const st = fs.statSync(path.join(dir, f));
       const m = meta[`${type}:${clean}`] || {};
-      return { file: f, name: m.title || clean.replace(/\.(jar|zip)$/i, ''), icon: m.icon || '', version: m.version || '', source: m.source || 'local', size: st.size, enabled: !f.endsWith('.disabled') };
+      return { file: f, name: m.title || clean.replace(/\.(jar|zip|hmod|hnmod|hshader)$/i, ''), icon: m.icon || '', version: m.version || '', source: m.source || 'local', size: st.size, enabled: !f.endsWith('.disabled') };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -137,11 +139,11 @@ async function listAsync(inst, type = 'mod') {
   let files;
   try { files = await fs.promises.readdir(dir); } catch { return []; }
   const meta = readMeta(inst);
-  const rows = await Promise.all(files.filter((f) => /\.(jar|zip)(\.disabled)?$/i.test(f)).map(async (f) => {
+  const rows = await Promise.all(files.filter((f) => /\.(jar|zip|hmod|hnmod|hshader)(\.disabled)?$/i.test(f)).map(async (f) => {
     const clean = f.replace(/\.disabled$/, '');
     let size = 0; try { size = (await fs.promises.stat(path.join(dir, f))).size; } catch {}
     const m = meta[`${type}:${clean}`] || {};
-    return { file: f, name: m.title || clean.replace(/\.(jar|zip)$/i, ''), icon: m.icon || '', version: m.version || '', source: m.source || 'local', size, enabled: !f.endsWith('.disabled') };
+    return { file: f, name: m.title || clean.replace(/\.(jar|zip|hmod|hnmod|hshader)$/i, ''), icon: m.icon || '', version: m.version || '', source: m.source || 'local', size, enabled: !f.endsWith('.disabled') };
   }));
   return rows.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -166,7 +168,7 @@ function addLocal(inst, type, files) {
   for (const f of files) {
     const name = path.basename(f);
     fs.copyFileSync(f, path.join(dir, name));
-    remember(inst, type, name, { title: name.replace(/\.(jar|zip)$/i, ''), icon: '', source: 'local', version: '' });
+    remember(inst, type, name, { title: name.replace(/\.(jar|zip|hmod|hnmod|hshader)$/i, ''), icon: '', source: 'local', version: '' });
     n++;
   }
   return n;
@@ -185,4 +187,4 @@ async function installPerf(inst, onStatus) {
   return { installed, skipped };
 }
 
-module.exports = { listAsync, installPerf, search, install, list, toggle, remove, addLocal, TYPE_DIR };
+module.exports = { listAsync, installPerf, search, install, list, toggle, remove, addLocal, remember, TYPE_DIR };
